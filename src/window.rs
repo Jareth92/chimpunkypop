@@ -1,4 +1,21 @@
-use crate::behavior::Behavior;
+use crate::behavior::{Behavior, State};
+use windows::Win32::System::SystemInformation::GetTickCount;
+
+fn idle_ms() -> u32 {
+    let mut info = LASTINPUTINFO {
+        cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+        ..Default::default()
+    };
+
+    unsafe {
+        if GetLastInputInfo(&mut info).as_bool() {
+            GetTickCount().wrapping_sub(info.dwTime)
+        } else {
+            0
+        }
+    }
+}
+
 use std::cell::RefCell;
 
 const WALK_TIMER: usize = 2;
@@ -50,6 +67,9 @@ unsafe extern "system" fn window_proc(
     unsafe {
         match msg {
             WM_TIMER if wparam.0 == BLINK_TIMER => {
+                if BRAIN.with(|b| b.borrow().state == State::Sleeping) {
+                    return LRESULT(0);
+                }
                 let frame = FRAME.with(|state| {
                     let next = state.get().next();
                     state.set(next);
@@ -65,7 +85,30 @@ unsafe extern "system" fn window_proc(
             WM_TIMER if wparam.0 == WALK_TIMER => {
                 let dragging = GetCapture() == hwnd;
 
-                let dx = BRAIN.with(|brain| brain.borrow_mut().tick(dragging));
+                let (dx, was_sleeping, sleeping) = BRAIN.with(|brain| {
+                    let mut brain = brain.borrow_mut();
+                    let was = brain.state == State::Sleeping;
+                    let dx = brain.tick_with_idle(dragging, idle_ms());
+                    (dx, was, brain.state == State::Sleeping)
+                });
+
+                if sleeping != was_sleeping {
+                    let frame = if sleeping {
+                        Frame::Idle.next()
+                    } else {
+                        Frame::Idle
+                    };
+
+                    FRAME.with(|state| state.set(frame));
+
+                    if sleeping {
+                        let _ = KillTimer(Some(hwnd), BLINK_TIMER);
+                    } else {
+                        let _ = SetTimer(Some(hwnd), BLINK_TIMER, frame.duration_ms(), None);
+                    }
+
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                }
 
                 let changed = WALK_CYCLE.with(|cycle| {
                     let mut pose = cycle.get();

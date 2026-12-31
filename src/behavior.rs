@@ -2,6 +2,7 @@
 pub enum State {
     Idle,
     Walking,
+    Sleeping,
 }
 
 pub struct Behavior {
@@ -29,6 +30,7 @@ impl Behavior {
         self.ticks += 1;
 
         match self.state {
+            State::Sleeping => 0,
             State::Idle => {
                 if self.ticks >= 40 {
                     self.state = State::Walking;
@@ -46,6 +48,21 @@ impl Behavior {
                 self.direction * 4
             }
         }
+    }
+
+    pub fn tick_with_idle(&mut self, dragging: bool, idle_ms: u32) -> i32 {
+        if !dragging && idle_ms >= 15_000 {
+            self.state = State::Sleeping;
+            self.ticks = 0;
+            return 0;
+        }
+
+        if self.state == State::Sleeping {
+            self.state = State::Idle;
+            self.ticks = 0;
+        }
+
+        self.tick(dragging)
     }
 
     pub fn reverse(&mut self) {
@@ -102,6 +119,48 @@ mod tests {
             b.tick(false);
         }
 
+        assert_eq!(b.state, State::Idle);
+    }
+}
+
+#[cfg(test)]
+mod sleep_tests {
+    use super::*;
+
+    #[test]
+    fn sleeps_after_inactivity() {
+        let mut b = Behavior::new();
+        assert_eq!(b.tick_with_idle(false, 15_000), 0);
+        assert_eq!(b.state, State::Sleeping);
+    }
+
+    #[test]
+    fn wakes_after_input() {
+        let mut b = Behavior::new();
+        b.tick_with_idle(false, 15_000);
+        b.tick_with_idle(false, 0);
+        assert_eq!(b.state, State::Idle);
+    }
+
+    #[test]
+    fn sleeping_stops_movement() {
+        let mut b = Behavior::new();
+        b.state = State::Walking;
+        assert_eq!(b.tick_with_idle(false, 20_000), 0);
+        assert_eq!(b.state, State::Sleeping);
+    }
+
+    #[test]
+    fn dragging_prevents_sleep() {
+        let mut b = Behavior::new();
+        b.tick_with_idle(true, 20_000);
+        assert_eq!(b.state, State::Idle);
+    }
+
+    #[test]
+    fn remains_awake_before_threshold() {
+        let mut b = Behavior::new();
+        b.tick_with_idle(false, 14_999);
         assert_eq!(b.state, State::Idle);
     }
 }
