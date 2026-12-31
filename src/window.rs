@@ -1,0 +1,140 @@
+use crate::sprite;
+use windows::{
+    Win32::{
+        Foundation::*, Graphics::Gdi::*, System::LibraryLoader::*, UI::WindowsAndMessaging::*,
+    },
+    core::{Error, Result, w},
+};
+
+const TRANSPARENT: COLORREF = COLORREF(0x00FF00FF);
+
+fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
+    COLORREF(r as u32 | ((g as u32) << 8) | ((b as u32) << 16))
+}
+
+// SAFETY: Windows invokes this callback with a valid
+// window handle and message parameters.
+unsafe extern "system" fn window_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    unsafe {
+        match msg {
+            WM_PAINT => {
+                let mut ps = PAINTSTRUCT::default();
+                let hdc = BeginPaint(hwnd, &mut ps);
+
+                let background = CreateSolidBrush(TRANSPARENT);
+                let rect = RECT {
+                    left: 0,
+                    top: 0,
+                    right: sprite::WIDTH,
+                    bottom: sprite::HEIGHT,
+                };
+
+                FillRect(hdc, &rect, background);
+                let _ = DeleteObject(background.into());
+
+                for (y, row) in sprite::MONKEY.iter().enumerate() {
+                    for (x, pixel) in row.chars().enumerate() {
+                        if let Some((r, g, b)) = sprite::color(pixel) {
+                            let left = x as i32 * sprite::SCALE;
+                            let top = y as i32 * sprite::SCALE;
+
+                            let rect = RECT {
+                                left,
+                                top,
+                                right: left + sprite::SCALE,
+                                bottom: top + sprite::SCALE,
+                            };
+
+                            let brush = CreateSolidBrush(rgb(r, g, b));
+                            FillRect(hdc, &rect, brush);
+                            let _ = DeleteObject(brush.into());
+                        }
+                    }
+                }
+
+                let _ = EndPaint(hwnd, &ps);
+                LRESULT(0)
+            }
+
+            WM_RBUTTONUP | WM_CLOSE => {
+                let _ = DestroyWindow(hwnd);
+                LRESULT(0)
+            }
+
+            WM_DESTROY => {
+                PostQuitMessage(0);
+                LRESULT(0)
+            }
+
+            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
+    }
+}
+
+pub fn run() -> Result<()> {
+    // SAFETY: Window creation and message dispatch occur
+    // on the same thread for the lifetime of the window.
+    unsafe {
+        let instance = GetModuleHandleW(None)?;
+        let class_name = w!("ChimpunkyPopGhostWindow");
+
+        let wc = WNDCLASSW {
+            hInstance: instance.into(),
+            lpszClassName: class_name,
+            lpfnWndProc: Some(window_proc),
+            ..Default::default()
+        };
+
+        if RegisterClassW(&wc) == 0 {
+            return Err(Error::from_thread());
+        }
+
+        let x = (GetSystemMetrics(SM_CXSCREEN) - sprite::WIDTH - 100).max(0);
+
+        let y = (GetSystemMetrics(SM_CYSCREEN) - sprite::HEIGHT - 150).max(0);
+
+        let hwnd = CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            class_name,
+            w!("ChimpunkyPop"),
+            WS_POPUP,
+            x,
+            y,
+            sprite::WIDTH,
+            sprite::HEIGHT,
+            None,
+            None,
+            Some(instance.into()),
+            None,
+        )?;
+
+        SetLayeredWindowAttributes(hwnd, TRANSPARENT, 255, LWA_COLORKEY)?;
+
+        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+
+        println!("[OK] Ghost Window active");
+        println!("[INFO] Right-click the monkey to exit");
+
+        let mut message = MSG::default();
+
+        loop {
+            let result = GetMessageW(&mut message, None, 0, 0);
+
+            match result.0 {
+                -1 => return Err(Error::from_thread()),
+                0 => break,
+                _ => {
+                    let _ = TranslateMessage(&message);
+                    DispatchMessageW(&message);
+                }
+            }
+        }
+
+        Ok(())
+    }
+}
