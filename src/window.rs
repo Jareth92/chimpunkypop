@@ -1,5 +1,31 @@
-use crate::behavior::{Behavior, State};
-use windows::Win32::System::SystemInformation::GetTickCount;
+use std::cell::{Cell, RefCell};
+
+use crate::{
+    animation::{Frame, WalkCycle},
+    behavior::Behavior,
+    menu::{self, Command},
+    sprite,
+};
+use windows::{
+    Win32::{
+        Foundation::*,
+        Graphics::Gdi::*,
+        System::{LibraryLoader::*, SystemInformation::GetTickCount},
+        UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+    },
+    core::{Error, Result, w},
+};
+
+const BLINK_TIMER: usize = 1;
+const WALK_TIMER: usize = 2;
+const TRANSPARENT: COLORREF = COLORREF(0x00FF00FF);
+
+thread_local! {
+    static BRAIN: RefCell<Behavior> = const { RefCell::new(Behavior::new()) };
+    static WALK_CYCLE: Cell<WalkCycle> = const { Cell::new(WalkCycle::new()) };
+    static FRAME: Cell<Frame> = const { Cell::new(Frame::Idle) };
+    static MENU_OPEN: Cell<bool> = const { Cell::new(false) };
+}
 
 fn idle_ms() -> u32 {
     let mut info = LASTINPUTINFO {
@@ -16,44 +42,97 @@ fn idle_ms() -> u32 {
     }
 }
 
-use std::cell::RefCell;
-
-const WALK_TIMER: usize = 2;
-
-thread_local! {
-    static BRAIN: RefCell<Behavior> =
-        const { RefCell::new(Behavior::new()) };
-}
-
-use crate::animation::{Frame, WalkCycle};
-use std::cell::Cell;
-
-const BLINK_TIMER: usize = 1;
-
-thread_local! {
-    static WALK_CYCLE: Cell<WalkCycle> =
-        const { Cell::new(WalkCycle::new()) };
-}
-
-thread_local! {
-    static FRAME: Cell<Frame> = const { Cell::new(Frame::Idle) };
-}
-
-use crate::sprite;
-use windows::{
-    Win32::{
-        Foundation::*,
-        Graphics::Gdi::*,
-        System::LibraryLoader::*,
-        UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
-    },
-    core::{Error, Result, w},
-};
-
-const TRANSPARENT: COLORREF = COLORREF(0x00FF00FF);
-
 fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
     COLORREF(r as u32 | ((g as u32) << 8) | ((b as u32) << 16))
+}
+
+// Both timer ticks and menu choices update the pose before the next paint.
+// SAFETY: Called only on the owner thread with a live window.
+unsafe fn update_pet(hwnd: HWND, update: impl FnOnce(&mut Behavior) -> i32) -> i32 {
+    let (dx, was_sleeping, sleeping) = BRAIN.with(|brain| {
+        let mut brain = brain.borrow_mut();
+        let was = brain.is_sleeping();
+        let dx = update(&mut brain);
+        (dx, was, brain.is_sleeping())
+    });
+
+    let mut pose = WALK_CYCLE.get();
+    let pose_changed = pose.advance(dx != 0);
+    WALK_CYCLE.set(pose);
+
+    unsafe {
+        if sleeping != was_sleeping {
+            if sleeping {
+                FRAME.set(Frame::Blink);
+                let _ = KillTimer(Some(hwnd), BLINK_TIMER);
+            } else {
+                FRAME.set(Frame::Idle);
+                let _ = SetTimer(Some(hwnd), BLINK_TIMER, Frame::Idle.duration_ms(), None);
+            }
+        }
+        if pose_changed || sleeping != was_sleeping {
+            let _ = InvalidateRect(Some(hwnd), None, false);
+        }
+    }
+    dx
+}
+
+// SAFETY: Called from the owner's window procedure on the UI thread.
+unsafe fn open_menu(hwnd: HWND) {
+    if MENU_OPEN.replace(true) {
+        return;
+    }
+    // Tracking pumps nested messages. Keep the labels stable and release the borrow first.
+    let (sleeping, paused) = BRAIN.with(|brain| {
+        let brain = brain.borrow();
+        (brain.is_sleeping(), brain.walking_paused())
+    });
+    let selection = unsafe { menu::show(hwnd, sleeping, paused) };
+    MENU_OPEN.set(false);
+
+    unsafe {
+        if !IsWindow(Some(hwnd)).as_bool() {
+            return;
+        }
+        match selection {
+            Ok(Some(Command::Exit)) => {
+                let _ = DestroyWindow(hwnd);
+            }
+            Ok(Some(Command::ToggleSleep)) => {
+                update_pet(hwnd, |brain| {
+                    brain.toggle_sleep();
+                    0
+                });
+            }
+            Ok(Some(Command::ToggleWalking)) => {
+                update_pet(hwnd, |brain| {
+                    brain.toggle_walking();
+                    0
+                });
+            }
+            Ok(None) => {}
+            Err(_) => {
+                if MessageBoxW(
+                    Some(hwnd),
+                    w!("No se pudo abrir el menú. ¿Cerrar ChimpunkyPop?"),
+                    w!("ChimpunkyPop"),
+                    MB_YESNO | MB_ICONERROR | MB_DEFBUTTON2,
+                ) == IDYES
+                {
+                    let _ = DestroyWindow(hwnd);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(not(debug_assertions))]
+pub fn show_error(error: &Error) {
+    let message = windows::core::HSTRING::from(format!("Error al ejecutar ChimpunkyPop.\n{error}"));
+    // SAFETY: The message remains valid until the dialog closes.
+    unsafe {
+        let _ = MessageBoxW(None, &message, w!("ChimpunkyPop"), MB_OK | MB_ICONERROR);
+    }
 }
 
 // SAFETY: Windows invokes this callback with a valid
@@ -67,7 +146,7 @@ unsafe extern "system" fn window_proc(
     unsafe {
         match msg {
             WM_TIMER if wparam.0 == BLINK_TIMER => {
-                if BRAIN.with(|b| b.borrow().state == State::Sleeping) {
+                if BRAIN.with(|b| b.borrow().is_sleeping()) {
                     return LRESULT(0);
                 }
                 let frame = FRAME.with(|state| {
@@ -83,43 +162,12 @@ unsafe extern "system" fn window_proc(
             }
 
             WM_TIMER if wparam.0 == WALK_TIMER => {
+                if MENU_OPEN.get() {
+                    return LRESULT(0);
+                }
                 let dragging = GetCapture() == hwnd;
-
-                let (dx, was_sleeping, sleeping) = BRAIN.with(|brain| {
-                    let mut brain = brain.borrow_mut();
-                    let was = brain.state == State::Sleeping;
-                    let dx = brain.tick_with_idle(dragging, idle_ms());
-                    (dx, was, brain.state == State::Sleeping)
-                });
-
-                if sleeping != was_sleeping {
-                    let frame = if sleeping {
-                        Frame::Idle.next()
-                    } else {
-                        Frame::Idle
-                    };
-
-                    FRAME.with(|state| state.set(frame));
-
-                    if sleeping {
-                        let _ = KillTimer(Some(hwnd), BLINK_TIMER);
-                    } else {
-                        let _ = SetTimer(Some(hwnd), BLINK_TIMER, frame.duration_ms(), None);
-                    }
-
-                    let _ = InvalidateRect(Some(hwnd), None, false);
-                }
-
-                let changed = WALK_CYCLE.with(|cycle| {
-                    let mut pose = cycle.get();
-                    let changed = pose.advance(dx != 0);
-                    cycle.set(pose);
-                    changed
-                });
-
-                if changed {
-                    let _ = InvalidateRect(Some(hwnd), None, false);
-                }
+                let idle = idle_ms();
+                let dx = update_pet(hwnd, |brain| brain.tick_with_idle(dragging, idle));
 
                 if dx != 0 {
                     let mut rect = RECT::default();
@@ -240,7 +288,16 @@ unsafe extern "system" fn window_proc(
 
             WM_CAPTURECHANGED => LRESULT(0),
 
-            WM_RBUTTONUP | WM_CLOSE => {
+            WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+
+            WM_RBUTTONUP => {
+                if GetCapture() != hwnd {
+                    open_menu(hwnd);
+                }
+                LRESULT(0)
+            }
+
+            WM_CLOSE => {
                 let _ = DestroyWindow(hwnd);
                 LRESULT(0)
             }
@@ -301,8 +358,8 @@ pub fn run() -> Result<()> {
         let _ = SetTimer(Some(hwnd), WALK_TIMER, 100, None);
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
 
-        println!("[OK] Ghost Window active");
-        println!("[INFO] Right-click the monkey to exit");
+        #[cfg(debug_assertions)]
+        println!("[OK] Ghost Window active\n[INFO] Right-click the monkey for controls");
 
         let mut message = MSG::default();
 
