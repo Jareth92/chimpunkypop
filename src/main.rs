@@ -1,4 +1,5 @@
 mod animation;
+mod behavior;
 mod sprite;
 mod window;
 

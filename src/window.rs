@@ -1,3 +1,13 @@
+use crate::behavior::Behavior;
+use std::cell::RefCell;
+
+const WALK_TIMER: usize = 2;
+
+thread_local! {
+    static BRAIN: RefCell<Behavior> =
+        const { RefCell::new(Behavior::new()) };
+}
+
 use crate::animation::Frame;
 use std::cell::Cell;
 
@@ -44,6 +54,55 @@ unsafe extern "system" fn window_proc(
                 let _ = SetTimer(Some(hwnd), BLINK_TIMER, frame.duration_ms(), None);
 
                 let _ = InvalidateRect(Some(hwnd), None, false);
+                LRESULT(0)
+            }
+
+            WM_TIMER if wparam.0 == WALK_TIMER => {
+                let dragging = GetCapture() == hwnd;
+
+                let dx = BRAIN.with(|brain| brain.borrow_mut().tick(dragging));
+
+                if dx != 0 {
+                    let mut rect = RECT::default();
+                    let mut area = RECT::default();
+
+                    if GetWindowRect(hwnd, &mut rect).is_ok()
+                        && SystemParametersInfoW(
+                            SPI_GETWORKAREA,
+                            0,
+                            Some((&mut area as *mut RECT).cast()),
+                            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+                        )
+                        .is_ok()
+                    {
+                        let max_x = (area.right - sprite::WIDTH).max(area.left);
+
+                        let max_y = (area.bottom - sprite::HEIGHT).max(area.top);
+
+                        let mut x = rect.left + dx;
+
+                        if x < area.left || x > max_x {
+                            BRAIN.with(|brain| {
+                                brain.borrow_mut().reverse();
+                            });
+
+                            x = x.clamp(area.left, max_x);
+                        }
+
+                        let y = rect.top.clamp(area.top, max_y);
+
+                        let _ = SetWindowPos(
+                            hwnd,
+                            None,
+                            x,
+                            y,
+                            0,
+                            0,
+                            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                        );
+                    }
+                }
+
                 LRESULT(0)
             }
 
@@ -127,6 +186,7 @@ unsafe extern "system" fn window_proc(
             }
 
             WM_DESTROY => {
+                let _ = KillTimer(Some(hwnd), WALK_TIMER);
                 let _ = KillTimer(Some(hwnd), BLINK_TIMER);
                 PostQuitMessage(0);
                 LRESULT(0)
@@ -178,6 +238,7 @@ pub fn run() -> Result<()> {
 
         let _ = SetTimer(Some(hwnd), BLINK_TIMER, Frame::Idle.duration_ms(), None);
 
+        let _ = SetTimer(Some(hwnd), WALK_TIMER, 100, None);
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
 
         println!("[OK] Ghost Window active");
