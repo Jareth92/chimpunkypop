@@ -1,1 +1,13 @@
-/target
+/target/
+/.agents/
+/.specify/*
+!/.specify/memory/
+/.specify/memory/*
+!/.specify/memory/constitution.md
+/.codex/
+/.env
+/.env.*
+*.log
+*.pem
+*.key
+*.pfx
