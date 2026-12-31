@@ -8,6 +8,8 @@ use windows::{
 pub enum Command {
     ToggleSleep = 1,
     ToggleWalking,
+    Profile,
+    Feed,
     Exit,
 }
 
@@ -40,6 +42,20 @@ pub unsafe fn show(hwnd: HWND, sleeping: bool, paused: bool) -> Result<Option<Co
         let mut point = POINT::default();
         GetCursorPos(&mut point)?;
         let popup = Popup(CreatePopupMenu()?);
+        AppendMenuW(
+            popup.0,
+            MF_STRING,
+            Command::Profile as usize,
+            w!("Mi ficha…"),
+        )?;
+        let feed_style = if sleeping { MF_GRAYED } else { MF_STRING };
+        AppendMenuW(
+            popup.0,
+            feed_style,
+            Command::Feed as usize,
+            w!("Darle un plátano"),
+        )?;
+        AppendMenuW(popup.0, MF_SEPARATOR, 0, PCWSTR::null())?;
         AppendMenuW(popup.0, MF_STRING, Command::ToggleSleep as usize, sleep)?;
         AppendMenuW(popup.0, MF_STRING, Command::ToggleWalking as usize, walk)?;
         AppendMenuW(popup.0, MF_SEPARATOR, 0, PCWSTR::null())?;
@@ -56,10 +72,14 @@ pub unsafe fn show(hwnd: HWND, sleeping: bool, paused: bool) -> Result<Option<Co
             None,
         )
         .0;
-        Ok(
-            [Command::ToggleSleep, Command::ToggleWalking, Command::Exit]
-                .into_iter()
-                .find(|command| *command as i32 == id),
-        )
+        Ok([
+            Command::Profile,
+            Command::Feed,
+            Command::ToggleSleep,
+            Command::ToggleWalking,
+            Command::Exit,
+        ]
+        .into_iter()
+        .find(|command| *command as i32 == id))
     }
 }

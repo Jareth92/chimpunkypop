@@ -5,7 +5,10 @@
 
 mod animation;
 mod behavior;
+mod memory;
 mod menu;
+mod placement;
+mod profile_dialog;
 mod sprite;
 mod window;
 

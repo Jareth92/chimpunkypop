@@ -30,6 +30,15 @@ impl Behavior {
         }
     }
 
+    pub fn restore(paused: bool, napping: bool) -> Self {
+        let mut brain = Self::new();
+        brain.walking_paused = paused;
+        if napping {
+            brain.toggle_sleep();
+        }
+        brain
+    }
+
     pub fn is_sleeping(&self) -> bool {
         matches!(self.state, State::Sleeping(_))
     }
@@ -49,6 +58,10 @@ impl Behavior {
 
     pub fn toggle_walking(&mut self) {
         self.walking_paused = !self.walking_paused;
+        self.rest();
+    }
+
+    pub fn rest(&mut self) {
         if !self.is_sleeping() {
             self.state = State::Idle;
         }
@@ -257,5 +270,43 @@ mod sleep_tests {
         b.toggle_sleep();
         assert!(!b.is_sleeping());
         assert!(b.walking_paused());
+    }
+}
+
+#[cfg(test)]
+mod restore_tests {
+    use super::*;
+
+    #[test]
+    fn returning_from_the_editor_rests_without_changing_preferences() {
+        let mut b = Behavior::new();
+        b.state = State::Walking;
+        b.rest();
+        for _ in 0..40 {
+            assert_eq!(b.tick_with_idle(false, 0), 0);
+        }
+        assert_eq!(b.tick_with_idle(false, 0), -4);
+        let mut b = Behavior::restore(true, true);
+        b.rest();
+        assert!(b.is_sleeping() && b.walking_paused());
+    }
+
+    #[test]
+    fn restored_manual_nap_survives_input_and_remembers_pause() {
+        let mut b = Behavior::restore(true, true);
+        assert_eq!(b.tick_with_idle(false, 0), 0);
+        assert!(b.is_sleeping());
+        b.toggle_sleep();
+        assert!(!b.is_sleeping() && b.walking_paused());
+    }
+
+    #[test]
+    fn restored_pause_allows_normal_sleep_and_wake() {
+        let mut b = Behavior::restore(true, false);
+        assert!(!b.is_sleeping());
+        b.tick_with_idle(false, SLEEP_AFTER_MS);
+        assert!(b.is_sleeping());
+        b.tick_with_idle(false, 0);
+        assert!(!b.is_sleeping() && b.walking_paused());
     }
 }
