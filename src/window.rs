@@ -1,3 +1,12 @@
+use crate::animation::Frame;
+use std::cell::Cell;
+
+const BLINK_TIMER: usize = 1;
+
+thread_local! {
+    static FRAME: Cell<Frame> = const { Cell::new(Frame::Idle) };
+}
+
 use crate::sprite;
 use windows::{
     Win32::{
@@ -25,6 +34,19 @@ unsafe extern "system" fn window_proc(
 ) -> LRESULT {
     unsafe {
         match msg {
+            WM_TIMER if wparam.0 == BLINK_TIMER => {
+                let frame = FRAME.with(|state| {
+                    let next = state.get().next();
+                    state.set(next);
+                    next
+                });
+
+                let _ = SetTimer(Some(hwnd), BLINK_TIMER, frame.duration_ms(), None);
+
+                let _ = InvalidateRect(Some(hwnd), None, false);
+                LRESULT(0)
+            }
+
             WM_PAINT => {
                 let mut ps = PAINTSTRUCT::default();
                 let hdc = BeginPaint(hwnd, &mut ps);
@@ -42,7 +64,9 @@ unsafe extern "system" fn window_proc(
 
                 for (y, row) in sprite::MONKEY.iter().enumerate() {
                     for (x, pixel) in row.chars().enumerate() {
-                        if let Some((r, g, b)) = sprite::color(pixel) {
+                        if let Some((r, g, b)) =
+                            sprite::color(FRAME.with(|state| state.get().pixel(pixel, y)))
+                        {
                             let left = x as i32 * sprite::SCALE;
                             let top = y as i32 * sprite::SCALE;
 
@@ -103,6 +127,7 @@ unsafe extern "system" fn window_proc(
             }
 
             WM_DESTROY => {
+                let _ = KillTimer(Some(hwnd), BLINK_TIMER);
                 PostQuitMessage(0);
                 LRESULT(0)
             }
@@ -150,6 +175,8 @@ pub fn run() -> Result<()> {
         )?;
 
         SetLayeredWindowAttributes(hwnd, TRANSPARENT, 255, LWA_COLORKEY)?;
+
+        let _ = SetTimer(Some(hwnd), BLINK_TIMER, Frame::Idle.duration_ms(), None);
 
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
 
