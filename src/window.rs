@@ -1,7 +1,10 @@
 use crate::sprite;
 use windows::{
     Win32::{
-        Foundation::*, Graphics::Gdi::*, System::LibraryLoader::*, UI::WindowsAndMessaging::*,
+        Foundation::*,
+        Graphics::Gdi::*,
+        System::LibraryLoader::*,
+        UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
     },
     core::{Error, Result, w},
 };
@@ -60,6 +63,39 @@ unsafe extern "system" fn window_proc(
                 let _ = EndPaint(hwnd, &ps);
                 LRESULT(0)
             }
+
+            WM_LBUTTONDOWN => {
+                let _ = SetCapture(hwnd);
+                LRESULT(0)
+            }
+
+            WM_MOUSEMOVE => {
+                if GetCapture() == hwnd {
+                    let mut cursor = POINT::default();
+
+                    if GetCursorPos(&mut cursor).is_ok() {
+                        let _ = SetWindowPos(
+                            hwnd,
+                            None,
+                            cursor.x - sprite::WIDTH / 2,
+                            cursor.y - sprite::HEIGHT / 2,
+                            0,
+                            0,
+                            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                        );
+                    }
+                }
+                LRESULT(0)
+            }
+
+            WM_LBUTTONUP => {
+                if GetCapture() == hwnd {
+                    let _ = ReleaseCapture();
+                }
+                LRESULT(0)
+            }
+
+            WM_CAPTURECHANGED => LRESULT(0),
 
             WM_RBUTTONUP | WM_CLOSE => {
                 let _ = DestroyWindow(hwnd);
