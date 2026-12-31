@@ -8,10 +8,15 @@ thread_local! {
         const { RefCell::new(Behavior::new()) };
 }
 
-use crate::animation::Frame;
+use crate::animation::{Frame, WalkCycle};
 use std::cell::Cell;
 
 const BLINK_TIMER: usize = 1;
+
+thread_local! {
+    static WALK_CYCLE: Cell<WalkCycle> =
+        const { Cell::new(WalkCycle::new()) };
+}
 
 thread_local! {
     static FRAME: Cell<Frame> = const { Cell::new(Frame::Idle) };
@@ -61,6 +66,17 @@ unsafe extern "system" fn window_proc(
                 let dragging = GetCapture() == hwnd;
 
                 let dx = BRAIN.with(|brain| brain.borrow_mut().tick(dragging));
+
+                let changed = WALK_CYCLE.with(|cycle| {
+                    let mut pose = cycle.get();
+                    let changed = pose.advance(dx != 0);
+                    cycle.set(pose);
+                    changed
+                });
+
+                if changed {
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                }
 
                 if dx != 0 {
                     let mut rect = RECT::default();
@@ -123,9 +139,10 @@ unsafe extern "system" fn window_proc(
 
                 for (y, row) in sprite::MONKEY.iter().enumerate() {
                     for (x, pixel) in row.chars().enumerate() {
-                        if let Some((r, g, b)) =
-                            sprite::color(FRAME.with(|state| state.get().pixel(pixel, y)))
-                        {
+                        if let Some((r, g, b)) = sprite::color(WALK_CYCLE.with(|cycle| {
+                            let blink = FRAME.with(|state| state.get().pixel(pixel, y));
+                            cycle.get().pixel(blink, x, y)
+                        })) {
                             let left = x as i32 * sprite::SCALE;
                             let top = y as i32 * sprite::SCALE;
 
