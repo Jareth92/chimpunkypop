@@ -211,13 +211,22 @@ impl Memory {
             Err(fs::TryLockError::Error(e)) => return Err(e),
         }
         let path = dir.join(FILENAME);
+        let backup = path.with_extension("bak");
         let mut pet = match read_profile(&path)? {
             Some(pet) => {
                 // Keep the last validated session even after many subsequent autosaves.
-                replace(&path.with_extension("bak"), &pet.encode()?)?;
+                replace(&backup, &pet.encode()?)?;
                 pet
             }
-            None => Profile::new(now),
+            // Only a missing primary allows recovery. Leave the backup intact for retries.
+            None => read_profile(&backup)
+                .map_err(|e| {
+                    io::Error::new(
+                        e.kind(),
+                        format!("Falta profile.txt y no se pudo leer profile.bak. {e}"),
+                    )
+                })?
+                .unwrap_or_else(|| Profile::new(now)),
         };
         pet.sessions = pet.sessions.saturating_add(1);
         let memory = Self {
@@ -339,6 +348,98 @@ mod tests {
         m.save().unwrap();
         m.save().unwrap();
         assert_eq!(fs::read(m.path.with_extension("bak")).unwrap(), first);
+    }
+
+    #[test]
+    fn recovery_restores_the_previous_session_when_the_profile_disappears() {
+        let dir = Scratch::new();
+        let path = dir.0.join(FILENAME);
+        let backup = path.with_extension("bak");
+        {
+            let mut first = dir.start(10);
+            first.pet.name = "Mono 🐒".into();
+            first.pet.personality = "Travieso".into();
+            first.pet.feed();
+            first.pet.paused = true;
+            first.pet.napping = true;
+            first.save().unwrap();
+        }
+        let original = fs::read(&path).unwrap();
+        let mut expected = read_profile(&path).unwrap().unwrap();
+        expected.sessions += 1;
+        // The next launch creates the backup. Later changes only reach the primary.
+        {
+            let mut second = dir.start(20);
+            second.pet.feed();
+            second.save().unwrap();
+        }
+        fs::remove_file(&path).unwrap();
+        {
+            let restored = dir.start(30);
+            assert_eq!(restored.pet, expected);
+            let saved = read_profile(&path).unwrap().unwrap();
+            assert!(saved.together_ms >= expected.together_ms);
+            expected.together_ms = saved.together_ms;
+            assert_eq!(saved, expected);
+            assert_eq!(fs::read(&backup).unwrap(), original);
+        }
+        // A normal restart must prefer the newly saved primary over the older backup.
+        expected.sessions += 1;
+        assert_eq!(dir.start(40).pet, expected);
+    }
+
+    #[test]
+    fn recovery_rejects_a_bad_backup_without_creating_a_fresh_profile() {
+        let dir = Scratch::new();
+        let path = dir.0.join(FILENAME);
+        let backup = path.with_extension("bak");
+        let valid = Profile::new(10).encode().unwrap();
+        for bad in [
+            Vec::new(),
+            valid.replace("version=1", "version=2").into_bytes(),
+            vec![0xff],
+            vec![b'x'; 4097],
+        ] {
+            fs::write(&backup, &bad).unwrap();
+            let error = Memory::open_in(&dir.0, 20).err().unwrap();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+            assert!(error.to_string().contains("profile.bak"));
+            assert!(!path.try_exists().unwrap());
+            assert_eq!(fs::read(&backup).unwrap(), bad);
+        }
+    }
+
+    #[test]
+    fn recovery_leaves_an_invalid_primary_and_valid_backup_untouched() {
+        let dir = Scratch::new();
+        let path = dir.0.join(FILENAME);
+        let backup = path.with_extension("bak");
+        let valid = Profile::new(10).encode().unwrap();
+        fs::write(&backup, &valid).unwrap();
+        fs::write(&path, b"incomplete").unwrap();
+        assert!(Memory::open_in(&dir.0, 20).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"incomplete");
+        assert_eq!(fs::read_to_string(&backup).unwrap(), valid);
+    }
+
+    #[test]
+    fn recovery_can_retry_after_the_first_write_fails() {
+        let dir = Scratch::new();
+        let path = dir.0.join(FILENAME);
+        let backup = path.with_extension("bak");
+        let tmp = path.with_extension("tmp");
+        let mut pet = Profile::new(10);
+        pet.sessions = 7;
+        let original = pet.encode().unwrap();
+        fs::write(&backup, &original).unwrap();
+        fs::create_dir(&tmp).unwrap();
+        assert!(Memory::open_in(&dir.0, 20).is_err());
+        assert!(!path.try_exists().unwrap());
+        assert_eq!(fs::read_to_string(&backup).unwrap(), original);
+        fs::remove_dir(&tmp).unwrap();
+        pet.sessions += 1;
+        assert_eq!(dir.start(30).pet, pet);
+        assert_eq!(fs::read_to_string(&backup).unwrap(), original);
     }
 
     #[test]

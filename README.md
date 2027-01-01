@@ -72,10 +72,15 @@ every minute and on normal exit. An abrupt shutdown may lose time since the last
 - XP and level are derived from the banana count. No account, Git access or
   network connection is needed to play.
 
-Each subsequent launch keeps the previous valid profile in `profile.bak`.
-If the profile is unreadable or the version is unsupported, the app stops
-without replacing it. To recover, close the app, make a separate copy of
-both files, then copy a known good `profile.bak` to `profile.txt` and relaunch.
+At startup, ChimpunkyPop saves the last valid `profile.txt` as `profile.bak`.
+If `profile.txt` is missing, it restores the backup, counts one new session
+and saves a new `profile.txt` without changing the backup. Changes made after
+that backup are lost. A new pet is created only when both files are missing.
+
+If the file being loaded is unreadable, invalid or from an unsupported version,
+startup stops and preserves both files. To recover manually, close the app,
+make separate copies of the available files, then copy a known good backup
+to `profile.txt` and relaunch.
 
 ## Development
 
